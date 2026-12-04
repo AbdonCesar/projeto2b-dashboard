@@ -27,18 +27,28 @@
   video { width:100%; border-radius:8px; background:#000; display:none; margin-top:16px; }
   .msg { font-size:13px; color:var(--mut); margin-top:12px; min-height:18px; }
   .msg.err { color:var(--red); }
+  #gate { display:none; text-align:center; padding:60px 16px; }
+  #gate h1 { font-size:24px; margin-bottom:12px; }
+  #gate p { color:var(--mut); }
+  body.blocked #app { display:none; } body.blocked #gate { display:block; }
   a.dl { display:none; margin-top:12px; color:#fff; background:#1f9d55; padding:10px 18px; border-radius:8px; text-decoration:none; font-weight:600; width:fit-content; }
 </style>
 </head>
 <body>
 <main>
+  <div id="gate">
+    <h1>Abra este link no Firefox</h1>
+    <p>Este gravador funciona apenas no Mozilla Firefox para computador.</p>
+    <p><a href="https://www.mozilla.org/pt-BR/firefox/new/" style="color:#7aa2ff">Baixar Firefox</a></p>
+  </div>
+  <div id="app">
   <h1>Gravador de Tela</h1>
   <p class="sub">Grava tela, janela ou aba direto no navegador. Nada sai do seu computador.</p>
 
   <div class="card">
     <div class="opts">
       <label><input type="checkbox" id="mic" checked> Microfone</label>
-      <label><input type="checkbox" id="sys" checked> Áudio do sistema/aba</label>
+      <label title="O Firefox não captura áudio do sistema"><input type="checkbox" id="sys" disabled> Áudio do sistema (indisponível no Firefox)</label>
       <label>Qualidade
         <select id="fps">
           <option value="30" selected>30 fps</option>
@@ -69,9 +79,14 @@
     <video id="preview" controls></video>
     <a id="download" class="dl" download>⬇ Baixar vídeo</a>
   </div>
+  </div>
 </main>
 
 <script>
+// Bloqueia qualquer navegador que não seja Firefox
+const isFirefox = /Firefox\//.test(navigator.userAgent) && !/Seamonkey|FxiOS/i.test(navigator.userAgent);
+if (!isFirefox) document.body.classList.add('blocked');
+
 const $ = id => document.getElementById(id);
 let recorder, chunks = [], streams = [], audioCtx, tick, elapsed = 0, lastStart = 0;
 
@@ -94,7 +109,7 @@ function stopTimer() { clearInterval(tick); elapsed += Date.now() - lastStart; }
 
 async function start() {
   if (!navigator.mediaDevices?.getDisplayMedia) {
-    msg('Seu navegador não suporta gravação de tela. Use Chrome, Edge ou Firefox no computador.', true);
+    msg('Seu navegador não suporta gravação de tela. Use o Firefox no computador (no celular não funciona).', true);
     return;
   }
   try {
@@ -177,7 +192,7 @@ function cleanup() {
   $('pause').textContent = 'Pausar';
 }
 
-$('start').onclick = start;
+if (isFirefox) $('start').onclick = start;
 $('pause').onclick = togglePause;
 $('stop').onclick = () => recorder && recorder.state !== 'inactive' && recorder.stop();
 </script>
