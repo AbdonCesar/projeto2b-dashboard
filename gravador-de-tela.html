@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gravador de Tela</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --txt:#e8eaf0; --mut:#8a90a0; --acc:#2f6bff; --red:#e5484d; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); display:flex; justify-content:center; padding:32px 16px; }
+  main { width:100%; max-width:860px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sub { color:var(--mut); margin:0 0 20px; font-size:14px; }
+  .card { background:var(--card); border-radius:12px; padding:20px; margin-bottom:16px; }
+  .opts { display:flex; flex-wrap:wrap; gap:18px; font-size:14px; }
+  .opts label { display:flex; align-items:center; gap:8px; cursor:pointer; }
+  select { background:#0f1115; color:var(--txt); border:1px solid #2a2f3a; border-radius:6px; padding:4px 6px; }
+  .bar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:18px; }
+  button { border:0; border-radius:8px; padding:10px 18px; font-size:15px; font-weight:600; cursor:pointer; color:#fff; background:var(--acc); }
+  button.red { background:var(--red); }
+  button.ghost { background:#2a2f3a; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  .timer { margin-left:auto; font-variant-numeric:tabular-nums; font-size:20px; display:flex; align-items:center; gap:8px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--mut); }
+  .rec .dot { background:var(--red); animation:pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity:.3; } }
+  video { width:100%; border-radius:8px; background:#000; display:none; margin-top:16px; }
+  .msg { font-size:13px; color:var(--mut); margin-top:12px; min-height:18px; }
+  .msg.err { color:var(--red); }
+  a.dl { display:none; margin-top:12px; color:#fff; background:#1f9d55; padding:10px 18px; border-radius:8px; text-decoration:none; font-weight:600; width:fit-content; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Gravador de Tela</h1>
+  <p class="sub">Grava tela, janela ou aba direto no navegador. Nada sai do seu computador.</p>
+
+  <div class="card">
+    <div class="opts">
+      <label><input type="checkbox" id="mic" checked> Microfone</label>
+      <label><input type="checkbox" id="sys" checked> Áudio do sistema/aba</label>
+      <label>Qualidade
+        <select id="fps">
+          <option value="30" selected>30 fps</option>
+          <option value="60">60 fps</option>
+          <option value="15">15 fps (arquivo menor)</option>
+        </select>
+      </label>
+      <label>Contagem
+        <select id="countdown">
+          <option value="0">Sem</option>
+          <option value="3" selected>3 s</option>
+          <option value="5">5 s</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="bar" id="bar">
+      <button id="start">● Gravar</button>
+      <button id="pause" class="ghost" disabled>Pausar</button>
+      <button id="stop" class="red" disabled>■ Parar</button>
+      <div class="timer"><span class="dot"></span><span id="time">00:00</span></div>
+    </div>
+    <div class="msg" id="msg"></div>
+  </div>
+
+  <div class="card" id="result" style="display:none">
+    <strong>Gravação pronta</strong>
+    <video id="preview" controls></video>
+    <a id="download" class="dl" download>⬇ Baixar vídeo</a>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let recorder, chunks = [], streams = [], audioCtx, tick, elapsed = 0, lastStart = 0;
+
+const msg = (t, err=false) => { $('msg').textContent = t; $('msg').className = 'msg' + (err ? ' err' : ''); };
+
+function pickMime() {
+  const opts = [
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm'
+  ];
+  return opts.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+}
+
+const fmt = s => String(Math.floor(s/60)).padStart(2,'0') + ':' + String(Math.floor(s%60)).padStart(2,'0');
+function startTimer() { lastStart = Date.now(); tick = setInterval(() => $('time').textContent = fmt((elapsed + Date.now() - lastStart)/1000), 250); }
+function stopTimer() { clearInterval(tick); elapsed += Date.now() - lastStart; }
+
+async function start() {
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    msg('Seu navegador não suporta gravação de tela. Use Chrome, Edge ou Firefox no computador.', true);
+    return;
+  }
+  try {
+    const fps = +$('fps').value;
+    const display = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: fps },
+      audio: $('sys').checked
+    });
+    streams.push(display);
+
+    const tracks = [...display.getVideoTracks()];
+    const audioSources = [];
+    if (display.getAudioTracks().length) audioSources.push(new MediaStream(display.getAudioTracks()));
+
+    if ($('mic').checked) {
+      try {
+        const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation:true, noiseSuppression:true } });
+        streams.push(mic);
+        audioSources.push(mic);
+      } catch { msg('Microfone negado — gravando sem ele.'); }
+    }
+
+    // Mistura microfone + áudio do sistema numa faixa só
+    if (audioSources.length) {
+      audioCtx = new AudioContext();
+      const dest = audioCtx.createMediaStreamDestination();
+      audioSources.forEach(s => audioCtx.createMediaStreamSource(s).connect(dest));
+      tracks.push(...dest.stream.getAudioTracks());
+    }
+
+    const n = +$('countdown').value;
+    for (let i = n; i > 0; i--) { msg(`Começando em ${i}...`); await new Promise(r => setTimeout(r, 1000)); }
+
+    const mime = pickMime();
+    recorder = new MediaRecorder(new MediaStream(tracks), mime ? { mimeType: mime, videoBitsPerSecond: 5_000_000 } : {});
+    chunks = [];
+    recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
+    recorder.onstop = finish;
+    display.getVideoTracks()[0].onended = () => recorder.state !== 'inactive' && recorder.stop();
+
+    recorder.start(1000);
+    elapsed = 0; startTimer();
+    $('bar').classList.add('rec');
+    $('start').disabled = true; $('pause').disabled = false; $('stop').disabled = false;
+    $('result').style.display = 'none';
+    msg('Gravando...');
+  } catch (e) {
+    cleanup();
+    msg(e.name === 'NotAllowedError' ? 'Compartilhamento cancelado.' : 'Erro: ' + e.message, true);
+  }
+}
+
+function togglePause() {
+  if (recorder.state === 'recording') {
+    recorder.pause(); stopTimer(); $('pause').textContent = 'Retomar'; $('bar').classList.remove('rec'); msg('Pausado.');
+  } else {
+    recorder.resume(); startTimer(); $('pause').textContent = 'Pausar'; $('bar').classList.add('rec'); msg('Gravando...');
+  }
+}
+
+function finish() {
+  if (recorder.state !== 'paused') stopTimer();
+  const type = recorder.mimeType || 'video/webm';
+  const ext = type.includes('mp4') ? 'mp4' : 'webm';
+  const blob = new Blob(chunks, { type });
+  const url = URL.createObjectURL(blob);
+  const stamp = new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
+  $('preview').src = url; $('preview').style.display = 'block';
+  $('download').href = url; $('download').download = `gravacao-${stamp}.${ext}`; $('download').style.display = 'block';
+  $('result').style.display = 'block';
+  msg(`Pronto: ${(blob.size/1048576).toFixed(1)} MB (${ext.toUpperCase()}).`);
+  cleanup();
+}
+
+function cleanup() {
+  streams.forEach(s => s.getTracks().forEach(t => t.stop())); streams = [];
+  if (audioCtx) { audioCtx.close(); audioCtx = null; }
+  $('bar').classList.remove('rec');
+  $('start').disabled = false; $('pause').disabled = true; $('stop').disabled = true;
+  $('pause').textContent = 'Pausar';
+}
+
+$('start').onclick = start;
+$('pause').onclick = togglePause;
+$('stop').onclick = () => recorder && recorder.state !== 'inactive' && recorder.stop();
+</script>
+</body>
+</html>
